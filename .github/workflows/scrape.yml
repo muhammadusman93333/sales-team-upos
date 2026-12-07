@@ -1,0 +1,133 @@
+name: Scrape Google Maps Leads to UPOS Sheet
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: "Batch name (e.g. batch_01) or leave empty for next pending"
+        required: false
+        default: ""
+      limit:
+        description: "Max queries to scrape in this run"
+        required: false
+        default: "50"
+      depth:
+        description: "Google Maps scroll depth (10 = full depth)"
+        required: false
+        default: "10"
+  schedule:
+    # Runs every 4 hours automatically; stops doing work once no pending queries remain
+    - cron: "0 */4 * * *"
+
+jobs:
+  scrape-and-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - name: Fetch pending queries from Google Sheet
+        id: fetch
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_KEY: ${{ secrets.APPS_SCRIPT_KEY }}
+          BATCH: ${{ github.event.inputs.batch || '' }}
+          LIMIT: ${{ github.event.inputs.limit || '50' }}
+        run: |
+          mkdir -p out
+          curl -sL "${APPS_SCRIPT_URL}?key=${APPS_SCRIPT_KEY}&action=get_queries&batch=${BATCH}&limit=${LIMIT}" -o queries.json
+          python3 -c "
+          import json, sys
+          data = json.load(open('queries.json'))
+          if not data.get('ok'):
+              print('Apps Script error:', data, file=sys.stderr)
+              sys.exit(1)
+          queries = data.get('queries', [])
+          with open('queries.txt', 'w', encoding='utf-8') as f:
+              for q in queries:
+                  f.write(q['query'] + '\n')
+          print(f'Fetched {len(queries)} pending queries')
+          "
+          COUNT=$(wc -l < queries.txt)
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Run gosom Google Maps Scraper
+        if: steps.fetch.outputs.count != '0'
+        env:
+          DEPTH: ${{ github.event.inputs.depth || '10' }}
+        run: |
+          docker run --rm \
+            -v "$PWD/queries.txt:/queries.txt:ro" \
+            -v "$PWD/out:/out" \
+            gosom/google-maps-scraper \
+            -input /queries.txt \
+            -results /out/results.csv \
+            -depth "$DEPTH" \
+            -c 4 \
+            -exit-on-inactivity 3m
+
+      - name: Push opportunities & mark queries done in Google Sheet
+        if: steps.fetch.outputs.count != '0'
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_KEY: ${{ secrets.APPS_SCRIPT_KEY }}
+        run: |
+          python3 - << 'EOF'
+          import csv, json, os, urllib.request
+
+          url = os.environ["APPS_SCRIPT_URL"]
+          key = os.environ["APPS_SCRIPT_KEY"]
+
+          with open("queries.json", encoding="utf-8") as f:
+              q_list = json.load(f).get("queries", [])
+
+          # Map query string -> {city, category} (gosom sets input_id to the query line)
+          q_meta = {q["query"]: {"city": q.get("city", ""), "category": q.get("category", "")} for q in q_list}
+          completed_queries = [q["query"] for q in q_list]
+
+          rows = []
+          if os.path.exists("out/results.csv"):
+              with open("out/results.csv", newline="", encoding="utf-8") as f:
+                  for r in csv.DictReader(f):
+                      q_str = (r.get("input_id") or "").strip()
+                      meta = q_meta.get(q_str, {})
+                      rows.append({
+                          "business_name": (r.get("title") or "").strip(),
+                          "website": (r.get("website") or "").strip(),
+                          "email": (r.get("emails") or "").strip(),
+                          "phone": (r.get("phone") or "").strip(),
+                          "city": meta.get("city", ""),
+                          "category": meta.get("category", "") or (r.get("category") or "").strip(),
+                          "query": q_str,
+                      })
+
+          def post_json(payload):
+              data = json.dumps(payload).encode("utf-8")
+              req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  res = json.loads(resp.read().decode("utf-8"))
+                  if not res.get("ok"):
+                      raise RuntimeError(f"Apps Script error: {res}")
+                  return res
+
+          # Push opportunities in chunks of 200 rows so Apps Script stays fast
+          chunk_size = 200
+          for i in range(0, max(1, len(rows)), chunk_size):
+              chunk = rows[i:i + chunk_size]
+              if chunk:
+                  res = post_json({
+                      "key": key,
+                      "action": "add_opportunities",
+                      "rows": chunk,
+                  })
+                  print(f"Uploaded chunk {i // chunk_size + 1}: {res}")
+
+          # Mark all scraped queries as done
+          if completed_queries:
+              res = post_json({
+                  "key": key,
+                  "action": "update_queries",
+                  "queries": completed_queries,
+                  "status": "done",
+              })
+              print(f"Marked queries done: {res}")
+          EOF
