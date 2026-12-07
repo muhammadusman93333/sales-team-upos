@@ -83,12 +83,15 @@ jobs:
           # Map query string -> {city, category} (gosom sets input_id to the query line)
           q_meta = {q["query"]: {"city": q.get("city", ""), "category": q.get("category", "")} for q in q_list}
           completed_queries = [q["query"] for q in q_list]
+          query_counts = {q["query"]: 0 for q in q_list}
 
           rows = []
           if os.path.exists("out/results.csv"):
               with open("out/results.csv", newline="", encoding="utf-8") as f:
                   for r in csv.DictReader(f):
                       q_str = (r.get("input_id") or "").strip()
+                      if q_str in query_counts:
+                          query_counts[q_str] += 1
                       meta = q_meta.get(q_str, {})
                       rows.append({
                           "business_name": (r.get("title") or "").strip(),
@@ -121,12 +124,13 @@ jobs:
                   })
                   print(f"Uploaded chunk {i // chunk_size + 1}: {res}")
 
-          # Mark all scraped queries as done
+          # Mark all scraped queries as done with their scraped counts
           if completed_queries:
               res = post_json({
                   "key": key,
                   "action": "update_queries",
                   "queries": completed_queries,
+                  "counts": query_counts,
                   "status": "done",
               })
               print(f"Marked queries done: {res}")

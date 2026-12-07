@@ -116,7 +116,7 @@ function doPost(e) {
     }
 
     if (action === 'update_queries' || action === 'sync') {
-      result.queries = updateQueryStatuses_(body.queries || [], body.status || 'done');
+      result.queries = updateQueryStatuses_(body.queries || [], body.status || 'done', body.counts || {});
     }
 
     if (action !== 'add_opportunities' && action !== 'update_queries' && action !== 'sync') {
@@ -180,7 +180,7 @@ function appendOpportunities_(rows) {
   return { added: toAppend.length, skipped_duplicates: skipped };
 }
 
-function updateQueryStatuses_(queries, newStatus) {
+function updateQueryStatuses_(queries, newStatus, counts) {
   if (!queries.length) {
     return { updated: 0 };
   }
@@ -189,6 +189,13 @@ function updateQueryStatuses_(queries, newStatus) {
     return String(q || '').trim().toLowerCase();
   }));
 
+  const countMap = {};
+  if (counts) {
+    Object.keys(counts).forEach(function (k) {
+      countMap[String(k || '').trim().toLowerCase()] = counts[k];
+    });
+  }
+
   const sheet = getSpreadsheet_().getSheetByName(QUERIES_TAB);
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) {
@@ -196,21 +203,24 @@ function updateQueryStatuses_(queries, newStatus) {
   }
 
   const queryRange = sheet.getRange(2, 1, lastRow - 1, 1);
-  const statusRange = sheet.getRange(2, 7, lastRow - 1, 1);
+  const statusAndCountRange = sheet.getRange(2, 7, lastRow - 1, 2);
   const queryVals = queryRange.getValues();
-  const statusVals = statusRange.getValues();
+  const statusAndCountVals = statusAndCountRange.getValues();
 
   let updated = 0;
   for (let i = 0; i < queryVals.length; i++) {
     const q = String(queryVals[i][0] || '').trim().toLowerCase();
     if (targetSet.has(q)) {
-      statusVals[i][0] = newStatus;
+      statusAndCountVals[i][0] = newStatus;
+      if (Object.prototype.hasOwnProperty.call(countMap, q)) {
+        statusAndCountVals[i][1] = countMap[q];
+      }
       updated++;
     }
   }
 
   if (updated > 0) {
-    statusRange.setValues(statusVals);
+    statusAndCountRange.setValues(statusAndCountVals);
   }
 
   return { updated: updated };
