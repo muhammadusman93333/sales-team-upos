@@ -35,7 +35,7 @@ jobs:
         run: |
           mkdir -p out
           curl -sL "${APPS_SCRIPT_URL}?key=${APPS_SCRIPT_KEY}&action=get_queries&batch=${BATCH}&limit=${LIMIT}" -o queries.json
-          python3 -c "
+          python3 - << 'EOF'
           import json, sys
           data = json.load(open('queries.json'))
           if not data.get('ok'):
@@ -46,7 +46,7 @@ jobs:
               for q in queries:
                   f.write(f"{q['query']} #!{q['row_index']}\n")
           print(f'Fetched {len(queries)} pending queries')
-          "
+          EOF
           COUNT=$(wc -l < queries.txt)
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
 
