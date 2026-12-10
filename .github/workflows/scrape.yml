@@ -44,7 +44,7 @@ jobs:
           queries = data.get('queries', [])
           with open('queries.txt', 'w', encoding='utf-8') as f:
               for q in queries:
-                  f.write(f"{q['query']} #!{q['row_index']}\n")
+                  f.write(f"{q['query']} #!#{q['row_index']}\n")
           print(f'Fetched {len(queries)} pending queries')
           EOF
           COUNT=$(wc -l < queries.txt)
